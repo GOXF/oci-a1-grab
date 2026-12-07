@@ -62,7 +62,7 @@ def eff(g, n, r429):
     return 3600 * (1 - r) / per
 
 def best_gap(ad, need=20):
-    c = [(eff(int(k), v[0], v[1]), int(k)) for k, v in ad['stats'].items() if v[0] >= need]
+    c = [(eff(int(k), v[0], v[1]), int(k)) for k, v in ad['stats'].items() if v[0] >= need and int(k) >= GMIN]
     return max(c) if c else None
 
 def load():
@@ -217,6 +217,7 @@ while True:
             ad['gap'] = b[1]; log(f'按统计改用最划算的 {b[1]}s（每小时有效约 {b[0]:.0f} 次）')
         ad['ok'] = 0
     save(st)
+    ad['gap'] = max(ad['gap'], GMIN)  # 硬底线：永远不低于 45 秒
     zz(ad['gap'] + random.randint(0, 15))  # 随机抖动：45 秒档即 45–60 秒
 
 
