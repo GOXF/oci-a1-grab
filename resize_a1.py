@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # A1 原地升配重试：运行中改规格（不关机、不删机），参考社区常见做法：
 #  4/24 与 3/18 轮流（当前 >=3 核后只试 4/24），间隔自适应：
-#  从 60s 起，连续 20 次没 429 就缩 5s（不低于已知会被限流的间隔+5s，最低 30s）；
+#  从 60s 起，连续 20 次没 429 就缩 5s（不低于已知会被限流的间隔+5s，最低 20s）；
 #  遇 429：近期该间隔限流 >=10% 才加 15s（偶发不加），多等一倍；按各间隔的“每小时有效次数”统计挑最划算的间隔。LimitExceeded/鉴权/参数错误立即停；到 4/24 自动停。
 import oci, json, time, random, datetime, sys, os, traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -17,7 +17,7 @@ IID = os.environ.get('A1_INSTANCE_ID') or json.load(open(D + '/params.json'))['i
 GOAL = (4, 24)
 STEP = (3, 18)
 BASE, JIT, GAP, MAXB = 300, 60, 125, 1800
-G0, GMIN, GMAX, STEP_DN, STEP_UP, OKN = 60, 30, 300, 5, 15, 20
+G0, GMIN, GMAX, STEP_DN, STEP_UP, OKN = 60, 20, 300, 5, 15, 20
 
 def bj():
     return (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).strftime('%Y-%m-%d %H:%M:%S')
