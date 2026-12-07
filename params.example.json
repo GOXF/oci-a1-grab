@@ -1,0 +1,12 @@
+{
+  "compartment": "ocid1.tenancy.oc1..你的租户OCID",
+  "ad": "xxxx:AP-TOKYO-1-AD-1",
+  "name": "my-a1",
+  "image": "ocid1.image.oc1.ap-tokyo-1.Ubuntu-24.04-aarch64镜像OCID",
+  "subnet": "ocid1.subnet.oc1.ap-tokyo-1.公网子网OCID",
+  "boot_gb": 50,
+  "ocpus": 2,
+  "mem_gb": 12,
+  "ssh_pub": "~/a1grab/a1.pub",
+  "instance_id": "抢到后填实例OCID（升配脚本用）"
+}

@@ -1,0 +1,14 @@
+[Unit]
+Description=Grab OCI A1 instance
+After=network-online.target
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/a1grab
+Environment=SCT_KEY=
+ExecStart=/home/ubuntu/a1grab/venv/bin/python -u /home/ubuntu/a1grab/grab_a1.py
+Restart=on-failure
+RestartSec=60
+StandardOutput=append:/home/ubuntu/a1grab/grab.log
+StandardError=append:/home/ubuntu/a1grab/grab.log
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=OCI A1 in-place resize retry (no shutdown)
+After=network-online.target
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/a1grab
+Environment=SCT_KEY=
+ExecStart=/home/ubuntu/a1grab/venv/bin/python -u /home/ubuntu/a1grab/resize_a1.py
+Restart=on-failure
+RestartSec=300
+[Install]
+WantedBy=multi-user.target
