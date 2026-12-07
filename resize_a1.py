@@ -61,8 +61,18 @@ def eff(g, n, r429):
     per = g * (1 - r) + (g + STEP_UP) * 2 * r + 3  # 3s 左右调用耗时
     return 3600 * (1 - r) / per
 
+def worst(ad):
+    """限流最多的间隔：按限流比例、再按限流次数排；没有限流过返回 None"""
+    c = [(v[1] / v[0], v[1], int(k)) for k, v in ad['stats'].items() if v[1] > 0]
+    return max(c) if c else None
+
+def floor_gap(ad):
+    """最低间隔：45 秒和「限流最多的间隔 +5 秒」取大"""
+    w = worst(ad)
+    return max(GMIN, w[2] + STEP_DN) if w else GMIN
+
 def best_gap(ad, need=20):
-    c = [(eff(int(k), v[0], v[1]), int(k)) for k, v in ad['stats'].items() if v[0] >= need and int(k) >= GMIN]
+    c = [(eff(int(k), v[0], v[1]), int(k)) for k, v in ad['stats'].items() if v[0] >= need and int(k) >= floor_gap(ad)]
     return max(c) if c else None
 
 def load():
@@ -103,6 +113,9 @@ def hourly(force=False):
             rows.append(('各间隔统计', '；'.join(f'{k}秒 {v[0]}次 限流{(v[1]*100//v[0]) if v[0] else 0}% ≈每小时{eff(int(k), v[0], v[1]):.0f}次' for k, v in ss)))
         b = best_gap(ad)
         if b: rows.append(('目前最划算', f'{b[1]} 秒（每小时有效约 {b[0]:.0f} 次）'))
+        w = worst(ad)
+        rows.append(('限流最多', f'{w[2]} 秒（{w[1]} 次，{w[0]:.0%}）' if w else '还没有'))
+        rows.append(('最低间隔', f'{floor_gap(ad)} 秒'))
     card('⏳', 'A1 升配 每小时进度', rows, '机器一直开着，不关机。')
     for x in H: H[x] = 0 if x != 'last' else ''
     NEXT_HOUR[0] = k
@@ -149,7 +162,9 @@ if st.get('state') == 'done':
 ad = st.setdefault('ad', {'gap': G0, 'bad': None, 'ok': 0, 'stats': {}})
 log(f'启动：A1 原地升配重试（自适应间隔，当前 {ad["gap"]}s），目标 4核/24G')
 card('🔧', 'A1 升配方式已更新', [('方式', '4+24 和 3+18 轮流试（到 3 核后只试 4+24）'),
-     ('间隔', f'自适应，从 {ad["gap"]} 秒起'), ('规则', f'连续 {OKN} 次不被限流就缩 {STEP_DN} 秒；被限流就加 {STEP_UP} 秒')], '机器一直开着，不关机。')
+     ('间隔', f'当前 {ad["gap"]}–{ad["gap"] + 15} 秒随机；最低 {floor_gap(ad)} 秒，永不低于 {GMIN} 秒'),
+     ('规则', f'被限流就加 {STEP_UP} 秒并退避 2→30 分钟；连续 {OKN} 次没限流才缩 {STEP_DN} 秒，最多缩回最低间隔'),
+     ('最低线', f'{GMIN} 秒与「限流最多的间隔 +{STEP_DN} 秒」取大'), ('请求量', f'每 {QN} 轮才查一次实例状态')], '机器一直开着，不关机。')
 flip = 0; qn = 0; need_q = True
 while True:
     if need_q or qn % QN == 0:
@@ -209,7 +224,7 @@ while True:
     ad['r429'] = 0
     ad['ok'] += 1
     if ad['ok'] >= OKN:
-        floor = max(GMIN, (ad['bad'] or 0) + STEP_DN)
+        floor = floor_gap(ad)
         b = best_gap(ad)
         if g - STEP_DN >= floor:
             ad['gap'] = g - STEP_DN; log(f'连续 {OKN} 次没被限流，间隔缩到 {ad["gap"]}s')
@@ -217,7 +232,7 @@ while True:
             ad['gap'] = b[1]; log(f'按统计改用最划算的 {b[1]}s（每小时有效约 {b[0]:.0f} 次）')
         ad['ok'] = 0
     save(st)
-    ad['gap'] = max(ad['gap'], GMIN)  # 硬底线：永远不低于 45 秒
+    ad['gap'] = max(ad['gap'], floor_gap(ad))  # 硬底线：不低于 45 秒，也不低于限流最多的间隔+5 秒
     zz(ad['gap'] + random.randint(0, 15))  # 随机抖动：45 秒档即 45–60 秒
 
 
