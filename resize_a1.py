@@ -31,13 +31,22 @@ def push(s):
         try: notify.push(s, 'a1grab')
         except Exception as e: log(f'推送失败 {e}')
 
+def card(icon, title, rows, note=None):
+    # 和抢机脚本同款卡片排版
+    t = (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).strftime('%m-%d %H:%M')
+    lines = [f'### {icon} {title}', '']
+    lines += [f'- **{k}**：{v}' for k, v in rows]
+    if note: lines += ['', f'> {note}']
+    lines += ['', '---', f'🕒 北京 {t}']
+    push('\n'.join(lines))
+
 def load():
     try: return json.load(open(ST))
     except Exception: return {'tries': 0, 'state': 'running'}
 
 def save(st): json.dump(st, open(ST, 'w'), ensure_ascii=False)
 
-# ---- 每小时汇总卡 ----
+# ---- 每小时汇总卡----
 H = {'n': 0, 'cap': 0, 'rate': 0, 'nofx': 0, 'qerr': 0, 'notrun': 0, 'last': ''}
 NEXT_HOUR = [0]
 SPEC = ['?']
@@ -48,16 +57,18 @@ def hourly(force=False):
     if not NEXT_HOUR[0]: NEXT_HOUR[0] = k; return
     if k == NEXT_HOUR[0] and not force: return
     st2 = load()
-    parts = [f'本小时提交 {H["n"]} 次（累计 {st2.get("tries",0)}）']
-    if H['cap']: parts.append(f'没容量 {H["cap"]}')
-    if H['rate']: parts.append(f'限流 429 {H["rate"]}')
-    if H['nofx']: parts.append(f'受理但没生效 {H["nofx"]}')
-    if H['qerr']: parts.append(f'查询实例失败 {H["qerr"]}')
-    if H['notrun']: parts.append(f'实例不在运行跳过 {H["notrun"]}')
-    txt = f'【A1 升配 每小时】{NEXT_HOUR[0]}:00–{k[-2:]}:00 北京\n当前 {SPEC[0]}，目标 4核/24G\n' + '，'.join(parts)
-    if H['last']: txt += f'\n最近一次：{H["last"][:120]}'
-    txt += '\n机器一直开着，不关机。'
-    push(txt)
+    rows = [('时段', f'{NEXT_HOUR[0][-2:]}:00–{k[-2:]}:00 北京'),
+            ('当前规格', SPEC[0]), ('目标', '4 核 24GB'),
+            ('本小时提交', f'{H["n"]} 次（累计 {st2.get("tries",0)} 次）')]
+    res = []
+    if H['cap']: res.append(f'没容量 {H["cap"]}')
+    if H['rate']: res.append(f'限流 429 {H["rate"]}')
+    if H['nofx']: res.append(f'受理没生效 {H["nofx"]}')
+    if H['qerr']: res.append(f'查询失败 {H["qerr"]}')
+    if H['notrun']: res.append(f'不在运行 {H["notrun"]}')
+    if res: rows.append(('结果', ' · '.join(res)))
+    if H['last']: rows.append(('最近一次', H['last'][:120]))
+    card('⏳', 'A1 升配 每小时进度', rows, '机器一直开着，不关机。')
     for x in H: H[x] = 0 if x != 'last' else ''
     NEXT_HOUR[0] = k
 def zz(sec):
@@ -110,11 +121,11 @@ while True:
     hourly()
     if co >= GOAL[0] and cm >= GOAL[1]:
         st['state'] = 'done'; save(st)
-        push(f'【A1 升配成功】实例 已是 {co:g}核/{cm:g}G，状态 {ls}，升配脚本已自动停止。IP 不变。')
+        card('🎉', 'A1 升配成功！', [('规格', f'{co:g} 核 {cm:g}GB'), ('状态', ls), ('IP', '不变')], '升配脚本已自动停止。')
         break
     if ls != 'RUNNING':
         log(f'实例状态 {ls}，不动，等下一轮'); H['notrun'] += 1; H['last'] = f'实例状态 {ls}'
-        if H['notrun'] == 1: push(f'【A1 升配 注意】实例 当前状态 {ls}（不是运行中），脚本不动它，只等它恢复。')
+        if H['notrun'] == 1: card('⚠️', 'A1 不在运行', [('状态', ls)], '脚本不动它，只等它恢复。')
         zz(BASE); continue
     targets = [GOAL] + ([STEP] if co < STEP[0] else [])
     stop = False; rated = False
@@ -126,15 +137,15 @@ while True:
         H['n'] += 1; H['last'] = f'试 {o}核/{m}G → {msg}'
         if r == 'cap': H['nofx' if '受理' in msg else 'cap'] += 1
         if r == 'rate': H['rate'] += 1
-        if r == 'cap' and '受理' in msg: push(f'【A1 升配 注意】试 {o}核/{m}G：{msg}。机器照常运行。')
+        if r == 'cap' and '受理' in msg: card('⚠️', 'A1 升配受理但没生效', [('尝试', f'{o} 核 {m}GB'), ('结果', msg)], '机器照常运行。')
         if r == 'ok':
             if (o, m) != GOAL:
-                push(f'【A1 升配进展】实例 已升到 {o}核/{m}G，继续抢 4核/24G。')
+                card('📈', 'A1 升配进展', [('已升到', f'{o} 核 {m}GB'), ('下一步', '继续抢 4 核 24GB')])
             break
         if r == 'rate': rated = True; break
         if r == 'fatal':
             st['state'] = 'stopped'; st['err'] = msg; save(st)
-            push(f'【A1 升配停止】遇到非容量错误：{msg[:150]}。机器未改动，等你处理。')
+            card('⛔', 'A1 升配已停止', [('原因', '非容量错误'), ('错误', msg[:150])], '机器未改动，等你处理。')
             stop = True; break
     if stop: break
     backoff = min(backoff * 2, MAXB) if rated else BASE
