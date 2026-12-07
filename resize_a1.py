@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # A1 原地升配重试：运行中改规格（不关机、不删机），参考社区常见做法：
-#  每轮先试 4/24，没货且当前 <3 核再试 3/18；轮间隔 300s+0~60s 随机；两次调用至少隔 125s；
-#  429 退避翻倍（最多 1800s）；LimitExceeded/鉴权/参数错误立即停并通知；到 4/24 自动停。
+#  4/24 与 3/18 轮流（当前 >=3 核后只试 4/24），间隔自适应：
+#  从 60s 起，连续 20 次没 429 就缩 5s（不低于已知会被限流的间隔+5s，最低 30s）；
+#  一遇 429 间隔 +15s 并多等一个间隔，记下这个“会限流”的秒数。LimitExceeded/鉴权/参数错误立即停；到 4/24 自动停。
 import oci, json, time, random, datetime, sys, os, traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
@@ -16,6 +17,7 @@ IID = os.environ.get('A1_INSTANCE_ID') or json.load(open(D + '/params.json'))['i
 GOAL = (4, 24)
 STEP = (3, 18)
 BASE, JIT, GAP, MAXB = 300, 60, 125, 1800
+G0, GMIN, GMAX, STEP_DN, STEP_UP, OKN = 60, 30, 300, 5, 15, 20
 
 def bj():
     return (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).strftime('%Y-%m-%d %H:%M:%S')
@@ -48,7 +50,7 @@ def card(icon, title, rows, note=None):
     lines = [f'### {icon} {title}', '']
     lines += [f'- **{k}**：{v}' for k, v in rows]
     if note: lines += ['', f'> {note}']
-    lines += ['', '---', f'🕒 北京 {t}']
+    lines += ['', '---', f'🕒 北京 {t} · tokyo-a1 · 东京 AD-1']
     push('\n'.join(lines))
 
 def load():
@@ -79,6 +81,10 @@ def hourly(force=False):
     if H['notrun']: res.append(f'不在运行 {H["notrun"]}')
     if res: rows.append(('结果', ' · '.join(res)))
     if H['last']: rows.append(('最近一次', H['last'][:120]))
+    ad = st2.get('ad', {})
+    if ad:
+        bad = ad.get('bad')
+        rows.append(('自适应间隔', f'当前 {ad.get("gap")} 秒' + (f' · {bad} 秒会被限流' if bad else ' · 还没碰到限流')))
     card('⏳', 'A1 升配 每小时进度', rows, '机器一直开着，不关机。')
     for x in H: H[x] = 0 if x != 'last' else ''
     NEXT_HOUR[0] = k
@@ -121,13 +127,16 @@ def attempt(o, m):
 st = load()
 if st.get('state') == 'done':
     log('已完成，退出'); sys.exit(0)
-log('启动：A1 原地升配重试，目标 4核/24G')
-backoff = BASE
+ad = st.setdefault('ad', {'gap': G0, 'bad': None, 'ok': 0, 'stats': {}})
+log(f'启动：A1 原地升配重试（自适应间隔，当前 {ad["gap"]}s），目标 4核/24G')
+card('🔧', 'A1 升配方式已更新', [('方式', '4+24 和 3+18 轮流试（到 3 核后只试 4+24）'),
+     ('间隔', f'自适应，从 {ad["gap"]} 秒起'), ('规则', f'连续 {OKN} 次不被限流就缩 {STEP_DN} 秒；被限流就加 {STEP_UP} 秒')], '机器一直开着，不关机。')
+flip = 0
 while True:
     try:
         ls, co, cm = cur()
     except Exception as e:
-        log(f'查询实例失败 {e}'); H['qerr'] += 1; H['last'] = f'查询实例失败 {e}'; zz(BASE); continue
+        log(f'查询实例失败 {e}'); H['qerr'] += 1; H['last'] = f'查询实例失败 {e}'; zz(ad['gap']); continue
     SPEC[0] = f'{co:g}核/{cm:g}G {ls}'
     hourly()
     if co >= GOAL[0] and cm >= GOAL[1]:
@@ -138,26 +147,37 @@ while True:
         log(f'实例状态 {ls}，不动，等下一轮'); H['notrun'] += 1; H['last'] = f'实例状态 {ls}'
         if H['notrun'] == 1: card('⚠️', 'A1 不在运行', [('状态', ls)], '脚本不动它，只等它恢复。')
         zz(BASE); continue
-    targets = [GOAL] + ([STEP] if co < STEP[0] else [])
-    stop = False; rated = False
-    for i, (o, m) in enumerate(targets):
-        if i: zz(GAP)
-        st['tries'] = st.get('tries', 0) + 1; st['last'] = bj(); save(st)
-        r, msg = attempt(o, m)
-        log(f'第{st["tries"]}次 试 {o}核/{m}G（当前 {co:g}/{cm:g}）→ {r} {msg}')
-        H['n'] += 1; H['last'] = f'试 {o}核/{m}G → {zh(msg)}'
-        if r == 'cap': H['nofx' if '受理' in msg else 'cap'] += 1
-        if r == 'rate': H['rate'] += 1
-        if r == 'cap' and '受理' in msg: card('⚠️', 'A1 升配受理但没生效', [('尝试', f'{o} 核 {m}GB'), ('结果', zh(msg))], '机器照常运行。')
-        if r == 'ok':
-            if (o, m) != GOAL:
-                card('📈', 'A1 升配进展', [('已升到', f'{o} 核 {m}GB'), ('下一步', '继续抢 4 核 24GB')])
-            break
-        if r == 'rate': rated = True; break
-        if r == 'fatal':
-            st['state'] = 'stopped'; st['err'] = msg; save(st)
-            card('⛔', 'A1 升配已停止', [('原因', '非容量错误'), ('错误', zh(msg)[:150])], '机器未改动，等你处理。')
-            stop = True; break
-    if stop: break
-    backoff = min(backoff * 2, MAXB) if rated else BASE
-    zz(backoff + random.randint(0, JIT))
+    if co < STEP[0] and flip % 2 == 1: o, m = STEP
+    else: o, m = GOAL
+    flip += 1
+    st['tries'] = st.get('tries', 0) + 1; st['last'] = bj()
+    r, msg = attempt(o, m)
+    g = ad['gap']; sk = str(g)
+    stt = ad['stats'].setdefault(sk, [0, 0]); stt[0] += 1
+    log(f'第{st["tries"]}次 试 {o}核/{m}G（当前 {co:g}/{cm:g}，间隔 {g}s）→ {r} {msg}')
+    H['n'] += 1; H['last'] = f'试 {o}核/{m}G → {zh(msg)}'
+    if r == 'cap': H['nofx' if '受理' in msg else 'cap'] += 1
+    if r == 'cap' and '受理' in msg: card('⚠️', 'A1 升配受理但没生效', [('尝试', f'{o} 核 {m}GB'), ('结果', zh(msg))], '机器照常运行。')
+    if r == 'ok':
+        save(st)
+        if (o, m) != GOAL:
+            card('📈', 'A1 升配进展', [('已升到', f'{o} 核 {m}GB'), ('下一步', '继续抢 4 核 24GB')])
+        continue
+    if r == 'fatal':
+        st['state'] = 'stopped'; st['err'] = msg; save(st)
+        card('⛔', 'A1 升配已停止', [('原因', '非容量错误'), ('错误', zh(msg)[:150])], '机器未改动，等你处理。')
+        break
+    if r == 'rate':
+        H['rate'] += 1; stt[1] += 1
+        ad['bad'] = g
+        ad['gap'] = min(g + STEP_UP, GMAX); ad['ok'] = 0
+        log(f'被限流：{g}s 太快，间隔改为 {ad["gap"]}s'); save(st)
+        zz(ad['gap'] * 2); continue
+    ad['ok'] += 1
+    if ad['ok'] >= OKN:
+        floor = max(GMIN, (ad['bad'] or 0) + STEP_DN)
+        if g - STEP_DN >= floor:
+            ad['gap'] = g - STEP_DN; log(f'连续 {OKN} 次没被限流，间隔缩到 {ad["gap"]}s')
+        ad['ok'] = 0
+    save(st)
+    zz(ad['gap'] + random.randint(0, 5))
