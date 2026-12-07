@@ -2,7 +2,7 @@
 # A1 原地升配重试：运行中改规格（不关机、不删机），参考社区常见做法：
 #  4/24 与 3/18 轮流（当前 >=3 核后只试 4/24），间隔自适应：
 #  从 60s 起，连续 20 次没 429 就缩 5s（不低于已知会被限流的间隔+5s，最低 30s）；
-#  一遇 429 间隔 +15s 并多等一个间隔，记下这个“会限流”的秒数。LimitExceeded/鉴权/参数错误立即停；到 4/24 自动停。
+#  遇 429：近期该间隔限流 >=10% 才加 15s（偶发不加），多等一倍；按各间隔的“每小时有效次数”统计挑最划算的间隔。LimitExceeded/鉴权/参数错误立即停；到 4/24 自动停。
 import oci, json, time, random, datetime, sys, os, traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
@@ -53,6 +53,17 @@ def card(icon, title, rows, note=None):
     lines += ['', '---', f'🕒 北京 {t} · tokyo-a1 · 东京 AD-1']
     push('\n'.join(lines))
 
+
+def eff(g, n, r429):
+    """按这个间隔跑一小时，大约能有效提交多少次（扣掉被限流的，以及限流后多等的时间）"""
+    r = r429 / n if n else 0
+    per = g * (1 - r) + (g + STEP_UP) * 2 * r + 3  # 3s 左右调用耗时
+    return 3600 * (1 - r) / per
+
+def best_gap(ad, need=20):
+    c = [(eff(int(k), v[0], v[1]), int(k)) for k, v in ad['stats'].items() if v[0] >= need]
+    return max(c) if c else None
+
 def load():
     try: return json.load(open(ST))
     except Exception: return {'tries': 0, 'state': 'running'}
@@ -85,6 +96,11 @@ def hourly(force=False):
     if ad:
         bad = ad.get('bad')
         rows.append(('自适应间隔', f'当前 {ad.get("gap")} 秒' + (f' · {bad} 秒会被限流' if bad else ' · 还没碰到限流')))
+        ss = sorted(ad.get('stats', {}).items(), key=lambda x: int(x[0]))
+        if ss:
+            rows.append(('各间隔统计', '；'.join(f'{k}秒 {v[0]}次 限流{(v[1]*100//v[0]) if v[0] else 0}% ≈每小时{eff(int(k), v[0], v[1]):.0f}次' for k, v in ss)))
+        b = best_gap(ad)
+        if b: rows.append(('目前最划算', f'{b[1]} 秒（每小时有效约 {b[0]:.0f} 次）'))
     card('⏳', 'A1 升配 每小时进度', rows, '机器一直开着，不关机。')
     for x in H: H[x] = 0 if x != 'last' else ''
     NEXT_HOUR[0] = k
@@ -167,17 +183,28 @@ while True:
         st['state'] = 'stopped'; st['err'] = msg; save(st)
         card('⛔', 'A1 升配已停止', [('原因', '非容量错误'), ('错误', zh(msg)[:150])], '机器未改动，等你处理。')
         break
+    rec = ad.setdefault('recent', []); rec.append([g, 1 if r == 'rate' else 0]); del rec[:-20]
     if r == 'rate':
-        H['rate'] += 1; stt[1] += 1
-        ad['bad'] = g
-        ad['gap'] = min(g + STEP_UP, GMAX); ad['ok'] = 0
-        log(f'被限流：{g}s 太快，间隔改为 {ad["gap"]}s'); save(st)
-        zz(ad['gap'] * 2); continue
+        H['rate'] += 1; stt[1] += 1; ad['ok'] = 0
+        same = [x for x in rec if x[0] == g]
+        rr = sum(x[1] for x in same) / len(same)
+        if len(same) < 5 or rr >= 0.10:
+            # 近期在这个间隔被限流比例 >=10%（或样本太少）→ 判定太快，加间隔
+            ad['bad'] = g; ad['gap'] = min(g + STEP_UP, GMAX)
+            log(f'被限流：{g}s 近期限流 {rr:.0%}，间隔改为 {ad["gap"]}s')
+        else:
+            log(f'被限流：{g}s 近期限流仅 {rr:.0%}，偶发，间隔不变')
+        save(st); zz(ad['gap'] * 2); continue
     ad['ok'] += 1
     if ad['ok'] >= OKN:
         floor = max(GMIN, (ad['bad'] or 0) + STEP_DN)
+        b = best_gap(ad)
         if g - STEP_DN >= floor:
             ad['gap'] = g - STEP_DN; log(f'连续 {OKN} 次没被限流，间隔缩到 {ad["gap"]}s')
+        elif b and b[1] != g and b[0] > eff(g, *ad['stats'][sk]) * 1.05:
+            ad['gap'] = b[1]; log(f'按统计改用最划算的 {b[1]}s（每小时有效约 {b[0]:.0f} 次）')
         ad['ok'] = 0
     save(st)
     zz(ad['gap'] + random.randint(0, 5))
+
+
