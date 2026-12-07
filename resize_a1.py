@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # A1 原地升配重试：运行中改规格（不关机、不删机），参考社区常见做法：
 #  4/24 与 3/18 轮流（当前 >=3 核后只试 4/24），间隔自适应：
-#  从 60s 起，连续 20 次没 429 就缩 5s（不低于已知会被限流的间隔+5s，最低 60s（网上多起用 API 脚本被封号的报告，不往 60s 以下压））；
+#  45 秒档（实际 45–60 秒随机，同 oci-arm-sniper），连续 20 次没 429 就缩 5s，最低 45s；每 5 轮才查一次实例状态，减少总请求量；SDK 不重试（每次尝试只发 1 个请求）；
 #  遇 429：近期该间隔限流 >=10% 才加 15s（偶发不加），多等一倍；按各间隔的“每小时有效次数”统计挑最划算的间隔。LimitExceeded/鉴权/参数错误立即停；到 4/24 自动停。
 import oci, json, time, random, datetime, sys, os, traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -17,7 +17,8 @@ IID = os.environ.get('A1_INSTANCE_ID') or json.load(open(D + '/params.json'))['i
 GOAL = (4, 24)
 STEP = (3, 18)
 BASE, JIT, GAP, MAXB = 300, 60, 125, 1800
-G0, GMIN, GMAX, STEP_DN, STEP_UP, OKN = 60, 60, 300, 5, 15, 20
+G0, GMIN, GMAX, STEP_DN, STEP_UP, OKN = 45, 45, 300, 5, 15, 20
+QN = 5  # 每 5 轮才查一次实例状态（受理/异常时立即查）
 
 def bj():
     return (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).strftime('%Y-%m-%d %H:%M:%S')
@@ -125,6 +126,7 @@ def attempt(o, m):
     except oci.exceptions.ServiceError as e:
         msg = f'{e.status} {e.code} {e.message}'
         if e.status == 429: return 'rate', msg
+        if e.status == 409: return 'state', msg  # 实例状态不对（如没在运行），回头查状态
         if 'capacity' in (e.message or '').lower() or e.status >= 500: return 'cap', msg
         return 'fatal', msg
     except Exception as e:
@@ -148,12 +150,14 @@ ad = st.setdefault('ad', {'gap': G0, 'bad': None, 'ok': 0, 'stats': {}})
 log(f'启动：A1 原地升配重试（自适应间隔，当前 {ad["gap"]}s），目标 4核/24G')
 card('🔧', 'A1 升配方式已更新', [('方式', '4+24 和 3+18 轮流试（到 3 核后只试 4+24）'),
      ('间隔', f'自适应，从 {ad["gap"]} 秒起'), ('规则', f'连续 {OKN} 次不被限流就缩 {STEP_DN} 秒；被限流就加 {STEP_UP} 秒')], '机器一直开着，不关机。')
-flip = 0
+flip = 0; qn = 0; need_q = True
 while True:
-    try:
-        ls, co, cm = cur()
-    except Exception as e:
-        log(f'查询实例失败 {e}'); H['qerr'] += 1; H['last'] = f'查询实例失败 {e}'; zz(ad['gap']); continue
+    if need_q or qn % QN == 0:
+        try:
+            ls, co, cm = cur(); need_q = False
+        except Exception as e:
+            log(f'查询实例失败 {e}'); H['qerr'] += 1; H['last'] = f'查询实例失败 {e}'; zz(ad['gap']); continue
+    qn += 1
     SPEC[0] = f'{co:g}核/{cm:g}G {ls}'
     hourly()
     if co >= GOAL[0] and cm >= GOAL[1]:
@@ -163,12 +167,15 @@ while True:
     if ls != 'RUNNING':
         log(f'实例状态 {ls}，不动，等下一轮'); H['notrun'] += 1; H['last'] = f'实例状态 {ls}'
         if H['notrun'] == 1: card('⚠️', 'A1 不在运行', [('状态', ls)], '脚本不动它，只等它恢复。')
-        zz(BASE); continue
+        need_q = True; zz(BASE); continue
     if co < STEP[0] and flip % 2 == 1: o, m = STEP
     else: o, m = GOAL
     flip += 1
     st['tries'] = st.get('tries', 0) + 1; st['last'] = bj()
     r, msg = attempt(o, m)
+    if r == 'state':
+        log(f'实例状态不对，先查状态：{msg}'); need_q = True; zz(ad['gap']); continue
+    if r == 'ok' or '受理' in msg: need_q = True
     g = ad['gap']; sk = str(g)
     stt = ad['stats'].setdefault(sk, [0, 0]); stt[0] += 1
     log(f'第{st["tries"]}次 试 {o}核/{m}G（当前 {co:g}/{cm:g}，间隔 {g}s）→ {r} {msg}')
@@ -210,6 +217,6 @@ while True:
             ad['gap'] = b[1]; log(f'按统计改用最划算的 {b[1]}s（每小时有效约 {b[0]:.0f} 次）')
         ad['ok'] = 0
     save(st)
-    zz(ad['gap'] + random.randint(0, 15))  # 随机抖动，避免固定节拍
+    zz(ad['gap'] + random.randint(0, 15))  # 随机抖动：45 秒档即 45–60 秒
 
 
