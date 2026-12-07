@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # A1 原地升配重试：运行中改规格（不关机、不删机），参考社区常见做法：
 #  4/24 与 3/18 轮流（当前 >=3 核后只试 4/24），间隔自适应：
-#  45 秒档（实际 45–60 秒随机，同 oci-arm-sniper），连续 20 次没 429 就缩 5s，最低 45s；每 5 轮才查一次实例状态，减少总请求量；SDK 不重试（每次尝试只发 1 个请求）；
+#  45 秒档（实际 45–60 秒随机，同 oci-arm-sniper），连续 20 次没 429 就缩 5s，最低 45s；每 30 轮兜底查一次实例状态，减少总请求量；SDK 不重试（每次尝试只发 1 个请求）；
 #  遇 429：近期该间隔限流 >=10% 才加 15s（偶发不加），多等一倍；按各间隔的“每小时有效次数”统计挑最划算的间隔。LimitExceeded/鉴权/参数错误立即停；到 4/24 自动停。
 import oci, json, time, random, datetime, sys, os, traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -18,7 +18,7 @@ GOAL = (4, 24)
 STEP = (3, 18)
 BASE, JIT, GAP, MAXB = 300, 60, 125, 1800
 G0, GMIN, GMAX, STEP_DN, STEP_UP, OKN = 45, 45, 300, 5, 15, 20
-QN = 5  # 每 5 轮才查一次实例状态（受理/异常时立即查）
+QN = 30  # 每 30 轮（约半小时）兜底查一次实例状态；受理、409、异常时立即查
 
 def bj():
     return (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).strftime('%Y-%m-%d %H:%M:%S')
