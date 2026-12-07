@@ -195,7 +195,11 @@ while True:
             log(f'被限流：{g}s 近期限流 {rr:.0%}，间隔改为 {ad["gap"]}s')
         else:
             log(f'被限流：{g}s 近期限流仅 {rr:.0%}，偶发，间隔不变')
-        save(st); zz(ad['gap'] * 2); continue
+        ad['r429'] = ad.get('r429', 0) + 1
+        wait = min(120 * 2 ** (ad['r429'] - 1), 1800)  # 连续限流：2→4→8→16→30 分钟
+        log(f'连续限流 {ad["r429"]} 次，先停 {wait // 60} 分钟')
+        save(st); zz(wait); continue
+    ad['r429'] = 0
     ad['ok'] += 1
     if ad['ok'] >= OKN:
         floor = max(GMIN, (ad['bad'] or 0) + STEP_DN)
@@ -206,6 +210,6 @@ while True:
             ad['gap'] = b[1]; log(f'按统计改用最划算的 {b[1]}s（每小时有效约 {b[0]:.0f} 次）')
         ad['ok'] = 0
     save(st)
-    zz(ad['gap'] + random.randint(0, 5))
+    zz(ad['gap'] + random.randint(0, 15))  # 随机抖动，避免固定节拍
 
 
