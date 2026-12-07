@@ -31,6 +31,17 @@ def push(s):
         try: notify.push(s, 'a1grab')
         except Exception as e: log(f'推送失败 {e}')
 
+def zh(msg):
+    m = (msg or "").lower()
+    if "受理" in m: return msg
+    if "capacity" in m: return "没容量（东京机房暂无空余 ARM 宿主机）"
+    if "429" in m or "toomany" in m: return "请求太频繁，被限流（429）"
+    if "limitexceeded" in m: return "超出限额（配额或服务上限）"
+    if "notauthorized" in m or " 401 " in m or " 403 " in m: return "没有权限或鉴权失败"
+    if "internalerror" in m: return "甲骨文内部错误"
+    return msg
+
+
 def card(icon, title, rows, note=None):
     # 和抢机脚本同款卡片排版
     t = (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).strftime('%m-%d %H:%M')
@@ -134,10 +145,10 @@ while True:
         st['tries'] = st.get('tries', 0) + 1; st['last'] = bj(); save(st)
         r, msg = attempt(o, m)
         log(f'第{st["tries"]}次 试 {o}核/{m}G（当前 {co:g}/{cm:g}）→ {r} {msg}')
-        H['n'] += 1; H['last'] = f'试 {o}核/{m}G → {msg}'
+        H['n'] += 1; H['last'] = f'试 {o}核/{m}G → {zh(msg)}'
         if r == 'cap': H['nofx' if '受理' in msg else 'cap'] += 1
         if r == 'rate': H['rate'] += 1
-        if r == 'cap' and '受理' in msg: card('⚠️', 'A1 升配受理但没生效', [('尝试', f'{o} 核 {m}GB'), ('结果', msg)], '机器照常运行。')
+        if r == 'cap' and '受理' in msg: card('⚠️', 'A1 升配受理但没生效', [('尝试', f'{o} 核 {m}GB'), ('结果', zh(msg))], '机器照常运行。')
         if r == 'ok':
             if (o, m) != GOAL:
                 card('📈', 'A1 升配进展', [('已升到', f'{o} 核 {m}GB'), ('下一步', '继续抢 4 核 24GB')])
@@ -145,7 +156,7 @@ while True:
         if r == 'rate': rated = True; break
         if r == 'fatal':
             st['state'] = 'stopped'; st['err'] = msg; save(st)
-            card('⛔', 'A1 升配已停止', [('原因', '非容量错误'), ('错误', msg[:150])], '机器未改动，等你处理。')
+            card('⛔', 'A1 升配已停止', [('原因', '非容量错误'), ('错误', zh(msg)[:150])], '机器未改动，等你处理。')
             stop = True; break
     if stop: break
     backoff = min(backoff * 2, MAXB) if rated else BASE
