@@ -81,6 +81,16 @@ def load():
 
 def save(st): json.dump(st, open(ST, 'w'), ensure_ascii=False)
 
+# ---- 市场情报行：读 market.py 的累计计数做差 ----
+def _mkt():
+    try: return json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "market_state.json"))).get("cnt", {})
+    except Exception: return {}
+_mprev = _mkt()
+def mline():
+    global _mprev
+    c = _mkt(); d = {k: c.get(k, 0) - _mprev.get(k, 0) for k in ("scan", "tokyo", "other")}; _mprev = c
+    return "论坛新帖 %d · 东京抢到 %d · 其他地区 %d" % (d["scan"], d["tokyo"], d["other"])
+
 # ---- 每小时汇总卡----
 H = {'n': 0, 'cap': 0, 'rate': 0, 'nofx': 0, 'qerr': 0, 'notrun': 0, 'last': ''}
 NEXT_HOUR = [0]
@@ -116,6 +126,7 @@ def hourly(force=False):
         w = worst(ad)
         rows.append(('限流最多', f'{w[2]} 秒（{w[1]} 次，{w[0]:.0%}）' if w else '还没有'))
         rows.append(('最低间隔', f'{floor_gap(ad)} 秒'))
+    rows.append(('市场情报', mline()))
     card('⏳', 'A1 升配 每小时进度', rows, '机器一直开着，不关机。')
     for x in H: H[x] = 0 if x != 'last' else ''
     NEXT_HOUR[0] = k
