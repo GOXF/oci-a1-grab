@@ -1,0 +1,8 @@
+[Unit]
+Description=A1 market intel (NodeSeek/V2EX RSS)
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/a1grab
+ExecStart=/usr/bin/python3 /home/ubuntu/a1grab/market.py
+TimeoutStartSec=120
